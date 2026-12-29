@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """
-LessMSI Automated Issue Tracker & Upstream Sync Tool.
+LessMSI Automated Issue Tracker.
 
-Fetches open issues from upstream (activescott/lessmsi) and this fork (testednation/lessmsi),
+Reads open issues from upstream (activescott/lessmsi) and this fork (testednation/lessmsiextended),
 cross-references them against docs/issues-status.json, and generates ISSUES.md.
-It does not create issues.
+This script is read-only toward GitHub: it never creates, comments on, or edits issues.
 """
 
 import argparse
 import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -66,27 +67,27 @@ def gh_api_get(endpoint: str, token: str | None) -> list | dict:
     return results
 
 
-def gh_api_post(endpoint: str, payload: dict, token: str | None) -> dict:
-    url = f"https://api.github.com/{endpoint.lstrip('/')}"
-    body = json.dumps(payload).encode("utf-8")
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "Content-Type": "application/json",
-        "User-Agent": "lessmsi-issue-tracker/3.0.0",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+TIMESTAMP_RE = re.compile(r"^> Last updated: .*$", re.MULTILINE)
+
+STATUS_LABELS = {
+    "monitored": "Monitored",
+    "not_applicable": "Not applicable",
+    "upstream_meta": "Upstream meta",
+}
 
 
-def ensure_label(repo: str, name: str, color: str, desc: str, token: str | None) -> None:
-    try:
-        gh_api_post(f"repos/{repo}/labels", {"name": name, "color": color, "description": desc}, token)
-    except urllib.error.HTTPError as e:
-        if e.code != 422:  # 422 = already exists
-            print(f"Warning: could not ensure label '{name}': HTTP {e.code}", file=sys.stderr)
+def cell(text: str) -> str:
+    return " ".join(text.split()).replace("|", "\\|")
+
+
+def write_report_if_changed(path: Path, content: str) -> bool:
+    """Write the dashboard unless only the timestamp line differs."""
+    if path.exists():
+        old = path.read_text(encoding="utf-8")
+        if TIMESTAMP_RE.sub("", old, count=1) == TIMESTAMP_RE.sub("", content, count=1):
+            return False
+    path.write_text(content, encoding="utf-8")
+    return True
 
 
 def main() -> int:
@@ -94,13 +95,14 @@ def main() -> int:
     parser.add_argument("--sync-fork-issues", action="store_true",
                         help="Ignored. Automatic creation of fork tracking issues is disabled.")
     parser.add_argument("--max-create", type=int, default=10,
-                        help="Maximum number of new tracking issues to open per run.")
+                        help="Ignored. Kept for compatibility.")
     args = parser.parse_args()
 
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     manifest = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
     upstream_repo = manifest["upstream_repo"]
-    fork_repo = manifest["fork_repo"]
+    # In GitHub Actions, follow the repository actually running the workflow.
+    fork_repo = os.environ.get("GITHUB_REPOSITORY") or manifest["fork_repo"]
     tracked = manifest["tracked_issues"]
 
     print(f"Fetching open issues from upstream {upstream_repo}...")
@@ -112,8 +114,9 @@ def main() -> int:
         raw_fork = gh_api_get(f"repos/{fork_repo}/issues?state=open", token)
         fork_issues = [i for i in raw_fork if "pull_request" not in i]
     except Exception as e:
-        print(f"Note: could not read fork issues ({e})", file=sys.stderr)
-        fork_issues = []
+        # Keep the previous dashboard rather than committing a misleading empty list.
+        print(f"Error: could not read fork issues ({e}); dashboard left unchanged.", file=sys.stderr)
+        return 1
 
     fixed_list = []
     monitored_list = []
@@ -149,7 +152,7 @@ def main() -> int:
         f"| --- | ---: |",
         f"| Upstream (`{upstream_repo}`) open issues | **{len(upstream_issues)}** |",
         f"| Fixed / superseded in LessMSI {manifest['current_version']} (Native C/C++) | **{len(fixed_list)}** |",
-        f"| Monitored / upstream meta | **{len(monitored_list)}** |",
+        f"| Monitored / not applicable / upstream meta | **{len(monitored_list)}** |",
         f"| Untracked / open backlog | **{len(untracked_list)}** |",
         f"| Fork (`{fork_repo}`) open issues | **{len(fork_issues)}** |",
         "",
@@ -162,7 +165,27 @@ def main() -> int:
         num = issue["number"]
         title = issue["title"].replace("|", "\\|")
         res = entry.get("resolution", "").replace("|", "\\|")
+        if entry.get("version") == "unreleased":
+            res = "_(Unreleased)_ " + res
         lines.append(f"| [#{num}]({issue['html_url']}) | {title} | {res} |")
+
+    lines += [
+        "",
+        "## Monitored / Not Applicable",
+        "",
+    ]
+    if monitored_list:
+        lines += [
+            "| Upstream Issue | Title | Status | Notes |",
+            "| --- | --- | --- | --- |",
+        ]
+        for issue, entry in monitored_list:
+            st = entry.get("status", "monitored")
+            label = cell(STATUS_LABELS.get(st, st))
+            lines.append(f"| [#{issue['number']}]({issue['html_url']}) | {cell(issue['title'])} | "
+                         f"{label} | {cell(entry.get('resolution', ''))} |")
+    else:
+        lines.append("_No monitored or not-applicable issues._")
 
     lines += [
         "",
@@ -203,8 +226,12 @@ def main() -> int:
         lines.append("_No open issues on fork._")
 
     lines.append("")
-    REPORT_FILE.write_text("\n".join(lines), encoding="utf-8")
-    print(f"Wrote {REPORT_FILE} ({len(fixed_list)} fixed, {len(untracked_list)} backlog, {len(fork_issues)} fork open).")
+    summary = (f"{len(fixed_list)} fixed, {len(monitored_list)} monitored/not applicable, "
+               f"{len(untracked_list)} backlog, {len(fork_issues)} fork open")
+    if write_report_if_changed(REPORT_FILE, "\n".join(lines)):
+        print(f"Wrote {REPORT_FILE} ({summary}).")
+    else:
+        print(f"No changes to {REPORT_FILE} ({summary}).")
     return 0
 
 

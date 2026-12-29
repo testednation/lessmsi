@@ -105,7 +105,7 @@ ctest --test-dir build-x64 -C Release --output-on-failure
 
 ## Issue Tracking
 
-This repository runs an automated GitHub Actions workflow (`.github/workflows/issue-tracker.yml`) that tracks open issues on both upstream (`activescott/lessmsi`) and this fork (`testednation/lessmsiextended`), cross-references them with [`docs/issues-status.json`](docs/issues-status.json), updates [`ISSUES.md`](ISSUES.md), and opens deduplicated tracking issues for newly discovered upstream bugs.
+This repository runs an automated GitHub Actions workflow (`.github/workflows/issue-tracker.yml`) that tracks open issues on both upstream (`activescott/lessmsi`) and this fork (`testednation/lessmsiextended`), cross-references them with [`docs/issues-status.json`](docs/issues-status.json)and updates [`ISSUES.md`](ISSUES.md) when something changes. It only reads GitHub issues and never creates, comments on, or edits them.
 
 ## License
 

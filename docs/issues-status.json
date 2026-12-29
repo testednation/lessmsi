@@ -1,6 +1,6 @@
 {
   "upstream_repo": "activescott/lessmsi",
-  "fork_repo": "testednation/lessmsi",
+  "fork_repo": "testednation/lessmsiextended",
   "current_version": "3.4.0",
   "tracked_issues": {
     "332": {
@@ -134,6 +134,12 @@
       "resolution": "CLI [file_names] filter supports glob wildcards (*, ?) automatically plus --regex and inline re:<pattern> regular expressions.",
       "files": ["src/core/msi_extractor.cpp", "src/cli/main.cpp", "tests/test_main.cpp"]
     },
+    "182": {
+      "status": "fixed",
+      "version": "unreleased",
+      "resolution": "The reported MSPACK_ERR_OPEN failure on non-ASCII names (Korean, accented Latin) came from libmspack, which this fork does not use. Names are decoded from the MSI codepage and written through Win32 UTF-16 APIs; added iconv decoding of codepages such as 949 on Linux/macOS and removed a narrow path conversion in the GUI. Verified with generated UTF-8, CP1252 and CP949 fixtures using the reported names; the original FileMaker installer was not available.",
+      "files": ["src/core/utf_util.cpp", "src/gui/main_gui.cpp", "CMakeLists.txt", "tests/test_main.cpp"]
+    },
     "181": {
       "status": "fixed",
       "version": "3.1.0",
@@ -152,11 +158,23 @@
       "resolution": "Clear diagnostic naming the missing external CAB path plus --ignore-missing-cabs option.",
       "files": ["src/core/msi_extractor.cpp"]
     },
+    "156": {
+      "status": "fixed",
+      "version": "unreleased",
+      "resolution": "The reported MSPACK_ERR_OPEN failure on a non-ASCII folder name came from libmspack, which this fork does not use. The current KutoolsforExcelSetup.msi from the reported URL (a newer build than the 2021 one) extracts all 461 files, including its non-ASCII language folders, on Linux and with the Windows build under Wine. Regression fixtures cover the same names.",
+      "files": ["src/core/utf_util.cpp", "src/gui/main_gui.cpp", "tests/test_main.cpp"]
+    },
     "151": {
       "status": "fixed",
       "version": "3.1.0",
       "resolution": "Added pure C++ CFBF v3 & MSZIP CAB repacking via `lessmsi recompress` and GUI Tools -> Recompress MSI.",
       "files": ["include/lessmsi/msi_editor.hpp", "src/core/msi_editor.cpp", "src/cli/main.cpp", "src/gui/main_gui.cpp", "tests/test_main.cpp"]
+    },
+    "142": {
+      "status": "fixed",
+      "version": "unreleased",
+      "resolution": "The MSI was opened from inside a WinRAR archive, so its external CAB was absent. When a missing external CAB is expected in a WinRAR, 7-Zip or Explorer archive temp folder, the error now says to extract the whole archive first. Extraction succeeds once the CAB is beside the MSI.",
+      "files": ["src/core/msi_extractor.cpp", "tests/test_main.cpp"]
     },
     "139": {
       "status": "fixed",
@@ -200,6 +218,10 @@
       "resolution": "External CABs are opened directly read-only in place without copying onto outputDir, eliminating self-copy errors (verified on vcredist.msi).",
       "files": ["src/core/msi_extractor.cpp", "tests/test_main.cpp"]
     },
+    "121": {
+      "status": "not_applicable",
+      "resolution": "Upstream's 2019 plan to adopt the standard-readme layout for the original project's README. This fork maintains its own README for the native rewrite, so no change was made."
+    },
     "119": {
       "status": "fixed",
       "version": "3.0.0",
@@ -224,6 +246,10 @@
       "resolution": "Wrapper/stub MSIs with empty File tables fall back to Binary table extraction (_Binary/).",
       "files": ["src/core/msi_extractor.cpp"]
     },
+    "101": {
+      "status": "monitored",
+      "resolution": "Not reproduced and no fix claimed. The Windows 8 symbols MSI download now returns HTTP 400 and the error screenshot is gone. Upstream suspected libmspack; this fork has its own CAB decompressor, but that has not been verified against this package."
+    },
     "94": {
       "status": "fixed",
       "version": "3.0.0",
@@ -235,6 +261,12 @@
       "version": "3.0.0",
       "resolution": "Win32 filesystem layer converts UNC network paths (\\\\server\\share) to \\\\?\\UNC\\server\\share and uses extended-length Win32 W-APIs.",
       "files": ["src/core/utf_util.cpp"]
+    },
+    "87": {
+      "status": "fixed",
+      "version": "unreleased",
+      "resolution": "Source paths are resolved from Directory.DefaultDir. The GUI has a sortable, searchable Source Directory column; `lessmsi ls --source-path` shows it and `--layout=source` lists, filters and extracts by it. Loose files are also looked up at their source path. Verified with generated fixtures; the original Intel driver was not tested.",
+      "files": ["src/core/msi_extractor.cpp", "src/core/msi_inspector.cpp", "src/cli/main.cpp", "src/gui/main_gui.cpp", "tests/test_main.cpp"]
     },
     "83": {
       "status": "fixed",
@@ -313,6 +345,12 @@
       "version": "3.1.0",
       "resolution": "Trimmed whitespace/control characters on Media.Cabinet stream references and added case-insensitive fallback for InstallShield-generated MSIs.",
       "files": ["src/core/msi_extractor.cpp"]
+    },
+    "5": {
+      "status": "fixed",
+      "version": "unreleased",
+      "resolution": "`lessmsi ls-all <folder> [filters]` lists the files of every .msi/.msm in a folder tree in one text, JSON or CSV view with a Package column. The GUI exports the same list to CSV from the Tools menu; it does not add an interactive multi-MSI view.",
+      "files": ["src/core/msi_inspector.cpp", "src/cli/main.cpp", "src/gui/main_gui.cpp", "tests/test_main.cpp"]
     },
     "3": {
       "status": "fixed",
