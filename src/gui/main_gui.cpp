@@ -82,6 +82,7 @@ enum ControlId {
     IDM_TOOLS_VERIFY,
     IDM_TOOLS_PATCH_UAC,
     IDM_TOOLS_RECOMPRESS,
+    IDM_TOOLS_LIST_TREE,
     IDM_HELP_ABOUT,
     IDM_MRU_BASE = 2100,
 
@@ -676,7 +677,7 @@ void populate_files_list() {
             }
         }
         if (!filter.empty()) {
-            std::string hay = lessmsi::to_lower_ascii(f.long_name + " " + f.relative_dir + " " + f.file_key);
+            std::string hay = lessmsi::to_lower_ascii(f.long_name + " " + f.relative_dir + " " + f.file_key + " " + f.source_dir);
             if (hay.find(filter) == std::string::npos) continue;
         }
         g_app.visible_file_indices.push_back(i);
@@ -689,9 +690,10 @@ void populate_files_list() {
         switch (g_app.sort_col) {
             case 0: cmp = lessmsi::to_lower_ascii(a.long_name).compare(lessmsi::to_lower_ascii(b.long_name)); break;
             case 1: cmp = lessmsi::to_lower_ascii(a.relative_dir).compare(lessmsi::to_lower_ascii(b.relative_dir)); break;
-            case 2: cmp = (a.file_size < b.file_size) ? -1 : ((a.file_size > b.file_size) ? 1 : 0); break;
-            case 3: cmp = a.version.compare(b.version); break;
-            case 4: cmp = a.file_key.compare(b.file_key); break;
+            case 2: cmp = lessmsi::to_lower_ascii(a.source_dir).compare(lessmsi::to_lower_ascii(b.source_dir)); break;
+            case 3: cmp = (a.file_size < b.file_size) ? -1 : ((a.file_size > b.file_size) ? 1 : 0); break;
+            case 4: cmp = a.version.compare(b.version); break;
+            case 5: cmp = a.file_key.compare(b.file_key); break;
             default: break;
         }
         return g_app.sort_asc ? (cmp < 0) : (cmp > 0);
@@ -707,7 +709,11 @@ void populate_files_list() {
         std::wstring wver  = lessmsi::utf8_to_wstring(f.version);
         std::wstring wkey  = lessmsi::utf8_to_wstring(f.file_key);
 
-        std::string ext = lessmsi::to_lower_ascii(std::filesystem::path(f.long_name).extension().string());
+        std::wstring wsrc  = lessmsi::utf8_to_wstring(f.source_dir);
+
+        // Stay in UTF-8: narrow std::filesystem conversions can throw on non-ASCII names (#182, #156).
+        size_t dot = f.long_name.rfind('.');
+        std::string ext = (dot == std::string::npos || dot == 0) ? "" : lessmsi::to_lower_ascii(f.long_name.substr(dot));
         int icon_idx = 0;
         auto eit = ext_icon_cache.find(ext);
         if (eit != ext_icon_cache.end()) {
@@ -724,9 +730,10 @@ void populate_files_list() {
         item.pszText = const_cast<LPWSTR>(wname.c_str());
         int idx = ListView_InsertItem(g_app.lv_files, &item);
         ListView_SetItemText(g_app.lv_files, idx, 1, const_cast<LPWSTR>(wdir.c_str()));
-        ListView_SetItemText(g_app.lv_files, idx, 2, const_cast<LPWSTR>(wsize.c_str()));
-        ListView_SetItemText(g_app.lv_files, idx, 3, const_cast<LPWSTR>(wver.c_str()));
-        ListView_SetItemText(g_app.lv_files, idx, 4, const_cast<LPWSTR>(wkey.c_str()));
+        ListView_SetItemText(g_app.lv_files, idx, 2, const_cast<LPWSTR>(wsrc.c_str()));
+        ListView_SetItemText(g_app.lv_files, idx, 3, const_cast<LPWSTR>(wsize.c_str()));
+        ListView_SetItemText(g_app.lv_files, idx, 4, const_cast<LPWSTR>(wver.c_str()));
+        ListView_SetItemText(g_app.lv_files, idx, 5, const_cast<LPWSTR>(wkey.c_str()));
         ListView_SetCheckState(g_app.lv_files, idx, TRUE);
         ++row;
     }
@@ -1533,8 +1540,8 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ListView_SetExtendedListViewStyle(g_app.lv_files, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
             if (g_app.sys_iml) ListView_SetImageList(g_app.lv_files, g_app.sys_iml, LVSIL_SMALL);
             struct ColDef { const wchar_t* name; int w; };
-            ColDef fcols[] = {{L"File Name", 230}, {L"Directory", 290}, {L"Size", 95}, {L"Version", 110}, {L"File Key", 170}};
-            for (int i = 0; i < 5; ++i) {
+            ColDef fcols[] = {{L"File Name", 230}, {L"Directory", 290}, {L"Source Directory", 240}, {L"Size", 95}, {L"Version", 110}, {L"File Key", 170}};
+            for (int i = 0; i < 6; ++i) {
                 LVCOLUMNW c{}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.cx = S(fcols[i].w); c.pszText = const_cast<LPWSTR>(fcols[i].name);
                 ListView_InsertColumn(g_app.lv_files, i, &c);
             }
@@ -1892,6 +1899,32 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         MessageBoxW(hwnd, lessmsi::utf8_to_wstring(err).c_str(), L"Dump Error", MB_OK | MB_ICONERROR);
                     }
                 }
+            } else if (id == IDM_TOOLS_LIST_TREE) {
+                std::string root = pick_output_folder(L"Select a folder or disc to list the files of every MSI inside it:");
+                std::string dest = root.empty() ? "" : pick_save_file(L"CSV Files (*.csv)\0*.csv\0All Files (*.*)\0*.*\0", "all-msi-files.csv");
+                if (!dest.empty()) {
+                    set_status("Scanning " + root + " for MSI packages...");
+                    lessmsi::AggregatedFileList list;
+                    std::string err;
+                    bool ok = lessmsi::MsiInspector::list_files_in_tree(root, list, err, g_app.settings.msiexec_layout);
+                    if (ok) {
+                        // UTF-8 BOM so spreadsheet apps show non-ASCII names correctly
+                        std::string csv = "\xEF\xBB\xBF" + lessmsi::MsiInspector::format_aggregated_file_list(list, lessmsi::ListFormat::Csv);
+                        ok = lessmsi::write_file_long(dest, reinterpret_cast<const uint8_t*>(csv.data()), csv.size(), 0, 0, 0, err);
+                    }
+                    if (ok) {
+                        std::string msg = "Listed " + std::to_string(list.files.size()) + " file(s) from " +
+                                          std::to_string(list.packages_scanned) + " package(s) -> " + dest;
+                        set_status(msg);
+                        if (!list.errors.empty()) {
+                            msg += "\n\nSkipped " + std::to_string(list.errors.size()) + " unreadable item(s), first: " + list.errors.front();
+                        }
+                        MessageBoxW(hwnd, lessmsi::utf8_to_wstring(msg).c_str(), L"LessMSI", MB_OK | MB_ICONINFORMATION);
+                    } else {
+                        set_status("Listing failed: " + err);
+                        MessageBoxW(hwnd, lessmsi::utf8_to_wstring(err).c_str(), L"List Error", MB_OK | MB_ICONERROR);
+                    }
+                }
             } else if (id == IDM_TOOLS_EXTRACT_BIN && g_app.db) {
                 std::string out_dir = pick_output_folder(L"Select folder to extract Binary & Icon streams:");
                 if (!out_dir.empty()) {
@@ -2110,6 +2143,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int ncmdshow) {
     AppendMenuW(tools_menu, MF_STRING, IDM_TOOLS_REG_EXPORT, L"Export &Registry (.reg)...");
     AppendMenuW(tools_menu, MF_STRING, IDM_TOOLS_DUMP_CSV, L"Dump All Tables (&CSV)...");
     AppendMenuW(tools_menu, MF_STRING, IDM_TOOLS_DUMP_JSON, L"Dump All Tables (&JSON)...");
+    AppendMenuW(tools_menu, MF_STRING, IDM_TOOLS_LIST_TREE, L"List Files of &All MSIs in a Folder (CSV)...");
     AppendMenuW(tools_menu, MF_STRING, IDM_TOOLS_EXTRACT_BIN, L"Extract &Binary && Icon Streams...");
     AppendMenuW(tools_menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(tools_menu, MF_STRING, IDM_TOOLS_VERIFY, L"&Verify Package Integrity (SHA-256 / MD5)...");

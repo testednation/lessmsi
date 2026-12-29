@@ -44,7 +44,8 @@ void show_help(const std::string& error_msg = "") {
         "  xb           Extracts all Binary & Icon table streams directly to _Binary/ and _Icon/ (#20).\n"
         "\n"
         "Inspection & Auditing Commands:\n"
-        "  ls           Lists files in <msi_name> without extracting (supports --json, --layout=msiexec).\n"
+        "  ls           Lists files in <msi_name> without extracting (supports --json, --layout=..., --source-path).\n"
+        "  ls-all       Lists files of every .msi/.msm under <folder> in one view (#5): ls-all <folder> [filters] [--json|--csv]\n"
         "  l            Lists a single MSI table as CSV or --json (-t <TableName>).\n"
         "  dump-tables  Dumps ALL MSI tables to <out_dir/> as CSV or --json (#45).\n"
         "  reg          Exports the Registry table as a Windows .reg file (#54).\n"
@@ -75,6 +76,7 @@ void show_help(const std::string& error_msg = "") {
         "Extraction Options:\n"
         "  -o, --output <dir>       Explicit output directory (alternative to trailing \\ or /).\n"
         "  --layout=msiexec         Expand standard Windows Installer folders like msiexec /a (#290).\n"
+        "  --layout=source          Lay out files by the MSI source path instead of the target path (#87).\n"
         "  --recursive              Recursively extract embedded .msi / .cab payloads.\n"
         "  --threads <N>            Parallel CAB folder decompression threads (0 = auto).\n"
         "  --batch                  Treat all positional args as MSI files and extract each to <stem>/.\n"
@@ -155,6 +157,8 @@ int run_extract(const std::string& cmd, const std::vector<std::string>& rest) {
             opts.filters_are_regex = true;
         } else if (a == "--layout=msiexec" || a == "--msiexec-layout") {
             opts.msiexec_layout = true;
+        } else if (a == "--layout=source") {
+            opts.source_layout = true;
         } else if (a == "--recursive" || a == "-r") {
             opts.recursive = true;
         } else if (a == "--batch") {
@@ -287,9 +291,13 @@ int run_extract_binary(const std::vector<std::string>& rest) {
 int run_list_files(const std::vector<std::string>& rest) {
     bool as_json = false;
     bool msiexec_layout = false;
+    bool source_layout = false;
+    bool show_source = false;
     std::string msi_file;
     for (const auto& a : rest) {
         if (a == "--json") as_json = true;
+        else if (a == "--layout=source") source_layout = true;
+        else if (a == "--source-path") show_source = true;
         else if (a == "--layout=msiexec" || a == "--msiexec-layout") msiexec_layout = true;
         else if (msi_file.empty()) msi_file = a;
     }
@@ -298,12 +306,39 @@ int run_list_files(const std::vector<std::string>& rest) {
     std::string err;
     if (!db.open(msi_file, err)) { std::cerr << "Error: " << err << "\n"; return kUnexpectedError; }
     std::vector<lessmsi::MsiFileEntry> files;
-    if (!lessmsi::MsiExtractor::load_files(db, files, err, msiexec_layout)) {
+    if (!lessmsi::MsiExtractor::load_files(db, files, err, msiexec_layout, source_layout)) {
         std::cerr << "Error: " << err << "\n";
         return kUnexpectedError;
     }
-    std::cout << lessmsi::MsiInspector::format_file_list(files, as_json);
+    std::cout << lessmsi::MsiInspector::format_file_list(files, as_json, show_source);
     return kSuccess;
+}
+
+int run_list_all(const std::vector<std::string>& rest) {
+    auto format = lessmsi::ListFormat::Text;
+    bool msiexec_layout = false, source_layout = false, use_regex = false;
+    std::string folder;
+    std::vector<std::string> filters;
+    for (const auto& a : rest) {
+        if (a == "--json") format = lessmsi::ListFormat::Json;
+        else if (a == "--csv") format = lessmsi::ListFormat::Csv;
+        else if (a == "--layout=msiexec" || a == "--msiexec-layout") msiexec_layout = true;
+        else if (a == "--layout=source") source_layout = true;
+        else if (a == "--regex") use_regex = true;
+        else if (a.rfind("--", 0) == 0) { show_help("Unknown option for ls-all: " + a); return kInvalidOption; }
+        else if (folder.empty()) folder = a;
+        else filters.push_back(a);
+    }
+    if (folder.empty()) { show_help("Usage: lessmsi ls-all [--json|--csv] [--layout=...] [--regex] <folder> [file_names...]"); return kInvalidOption; }
+    lessmsi::AggregatedFileList list;
+    std::string err;
+    if (!lessmsi::MsiInspector::list_files_in_tree(folder, list, err, msiexec_layout, source_layout, filters, use_regex)) {
+        std::cerr << "Error: " << err << "\n";
+        return kUnexpectedError;
+    }
+    std::cout << lessmsi::MsiInspector::format_aggregated_file_list(list, format);
+    for (const auto& e : list.errors) std::cerr << "Warning: " << e << "\n";
+    return (list.packages_scanned == 0 && !list.errors.empty()) ? kUnexpectedError : kSuccess;
 }
 
 int run_list(const std::vector<std::string>& rest) {
@@ -546,6 +581,7 @@ int main(int argc, char** argv) {
     }
     if (cmd == "xb")          return run_extract_binary(rest);
     if (cmd == "ls")          return run_list_files(rest);
+    if (cmd == "ls-all")      return run_list_all(rest);
     if (cmd == "l")           return run_list(rest);
     if (cmd == "dump-tables") return run_dump_tables(rest);
     if (cmd == "reg")         return run_reg_export(rest);

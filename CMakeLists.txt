@@ -48,6 +48,14 @@ target_include_directories(lessmsi_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(lessmsi_core PUBLIC Threads::Threads)
+if(NOT WIN32)
+    # iconv decodes non-Latin MSI codepages (e.g. 949, 936) on POSIX; part of libc on Linux, libiconv on macOS.
+    find_package(Iconv QUIET)
+    if(Iconv_FOUND)
+        target_compile_definitions(lessmsi_core PRIVATE LESSMSI_HAVE_ICONV=1)
+        target_link_libraries(lessmsi_core PUBLIC Iconv::Iconv)
+    endif()
+endif()
 if(WIN32)
     target_link_libraries(lessmsi_core PUBLIC ole32 shell32 advapi32 user32 uuid)
 endif()

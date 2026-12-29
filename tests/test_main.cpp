@@ -740,6 +740,146 @@ void test_v33_features(const fs::path& fixtures, const fs::path& work_root) {
     }
 }
 
+void test_upstream_backlog_fixes(const fs::path& fixtures, const fs::path& work_root) {
+    using lessmsi::MsiExtractor;
+    using lessmsi::MsiInspector;
+    using lessmsi::utf8_from_fs_path;
+    const fs::path gen = fixtures / "Generated";
+
+    auto extract_matches = [&](const std::string& msi, const std::map<std::string, uint64_t>& expected,
+                               const lessmsi::ExtractionOptions& opts, const std::string& label) {
+        fs::path out = work_root / ("b" + std::to_string(++g_out_seq));
+        remove_tree_force(out);
+        auto res = MsiExtractor::extract_file(utf8_from_fs_path(gen / msi), utf8_from_fs_path(out), opts);
+        std::string diff;
+        bool same = compare_maps(expected, collect_actual_files(out), diff);
+        check(res.success && same, label, res.success ? diff : res.fatal_error);
+        remove_tree_force(out);
+    };
+
+    // #182 / #156: non-ASCII names that made libmspack fail with MSPACK_ERR_OPEN
+    const std::string korean = "FMP \xEB\x9D\xBC\xEC\x9D\xB4\xEC\x84\xA0\xEC\x8A\xA4(\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4).html";
+    const std::string spanish = "SourceDir/espa\xC3\xB1ol (Spanish)/LanguagesFormText1.xml";
+    extract_matches("unicode_names_utf8.msi",
+        {{"SourceDir/\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4/" + korean, 6}, {spanish, 8}, {"SourceDir/\xE8\xAF\xB4\xE6\x98\x8E.\xE6\x96\x87\xE6\xA1\xA3", 2}}, {},
+        "Issue #182/#156: Extract UTF-8 (65001) non-ASCII names");
+    extract_matches("unicode_names_cp1252.msi", {{spanish, 8}, {"SourceDir/bp.\xC3\x84uSeq.mxpat", 6}}, {},
+        "Issue #182/#156: Extract CP1252 non-ASCII names");
+    extract_matches("unicode_names_cp949.msi", {{"SourceDir/Korean/" + korean, 6}}, {},
+        "Issue #182: Extract CP949 Korean filename");
+    {
+        const uint8_t gbk[] = {0xD6, 0xD0, 0xCE, 0xC4};
+        std::string s = lessmsi::codepage_to_utf8(gbk, sizeof(gbk), 936);
+        check(s == "\xE4\xB8\xAD\xE6\x96\x87", "Issue #156: CP936 Chinese decodes to UTF-8", s);
+        const uint8_t cyr[] = {0xCF, 0xF0, 0xE8};
+        s = lessmsi::codepage_to_utf8(cyr, sizeof(cyr), 1251);
+        check(s == "\xD0\x9F\xD1\x80\xD0\xB8", "CP1251 Cyrillic decodes to UTF-8", s);
+    }
+
+    // #142: MSI opened from inside a WinRAR archive without its external CAB
+    {
+        fs::path base = work_root / "rar_case";
+        fs::path tmp = base / "Rar$DRa7032.20449" / "title_update_7_EN";
+        remove_tree_force(base);
+        fs::create_directories(tmp);
+        fs::copy_file(fixtures / "MsiInput" / "msi_with_external_cab.msi", tmp / "a.msi");
+        fs::copy_file(fixtures / "MsiInput" / "msi_with_external_cab.msi", base / "a.msi");
+        auto r1 = MsiExtractor::extract_file(utf8_from_fs_path(tmp / "a.msi"), utf8_from_fs_path(base / "o1"));
+        check(!r1.success && r1.fatal_error.find("inside an archive") != std::string::npos,
+              "Issue #142: Missing CAB in archive temp folder explains the fix", r1.fatal_error);
+        auto r2 = MsiExtractor::extract_file(utf8_from_fs_path(base / "a.msi"), utf8_from_fs_path(base / "o2"));
+        check(!r2.success && r2.fatal_error.find("inside an archive") == std::string::npos,
+              "Issue #142: No archive hint for ordinary folders", r2.fatal_error);
+        fs::copy_file(fixtures / "MsiInput" / "msi_with_external_cab.cab", base / "msi_with_external_cab.cab");
+        auto r3 = MsiExtractor::extract_file(utf8_from_fs_path(base / "a.msi"), utf8_from_fs_path(base / "o3"));
+        check(r3.success && r3.files_extracted > 0, "Issue #142: Extraction works once the CAB is beside the MSI", r3.fatal_error);
+        remove_tree_force(base);
+    }
+
+    // #87: source path
+    {
+        lessmsi::MsiDatabase db;
+        std::string err;
+        std::vector<lessmsi::MsiFileEntry> files;
+        bool ok = db.open(utf8_from_fs_path(gen / "source_layout.msi"), err) && MsiExtractor::load_files(db, files, err);
+        std::map<std::string, lessmsi::MsiFileEntry> by_key;
+        for (const auto& f : files) by_key[f.file_key] = f;
+        const std::string d = "SourceDir/ProgramFiles64/Drivers";
+        check(ok && by_key["f1"].relative_dir == d && by_key["f2"].relative_dir == d &&
+              by_key["f1"].source_dir == d + "/WIN7" && by_key["f2"].source_dir == d + "/WindowsTen" &&
+              by_key["f3"].source_dir == d + "/WindowsTen/SrcFolder",
+              "Issue #87: Source path resolved separately from target path", err + by_key["f2"].source_dir);
+        std::string js = MsiInspector::format_file_list(files, true, true);
+        check(js.find("\"source_path\": \"" + d + "/WIN7/driver.sys\"") != std::string::npos &&
+              MsiInspector::format_file_list(files, true).find("source_path") == std::string::npos,
+              "Issue #87: Source path included in listing on request");
+
+        std::vector<lessmsi::MsiDirectoryEntry> bad(1);
+        bad[0].id = "X"; bad[0].target_name = "X"; bad[0].source_name = "..";
+        std::string rel;
+        check(!MsiExtractor::resolve_source_directory_path(bad, 0, rel, err),
+              "Issue #87: Unsafe source path segment refused");
+
+        lessmsi::ExtractionOptions opts;
+        opts.source_layout = true;
+        extract_matches("source_layout.msi",
+            {{d + "/WIN7/driver.sys", 4}, {d + "/WindowsTen/driver.sys", 6}, {d + "/WindowsTen/SrcFolder/readme.txt", 6}},
+            opts, "Issue #87: --layout=source extracts by source path");
+        opts.file_filters = {"*WIN7/*"};
+        extract_matches("source_layout.msi", {{d + "/WIN7/driver.sys", 4}}, opts,
+            "Issue #87: Filter on source path");
+
+        fs::path media = work_root / "loose_media";
+        remove_tree_force(media);
+        fs::create_directories(media / "WIN7");
+        fs::create_directories(media / "WIN10");
+        fs::copy_file(gen / "source_layout_loose.msi", media / "m.msi");
+        { std::ofstream(media / "WIN7" / "driver.sys", std::ios::binary) << "win7"; }
+        { std::ofstream(media / "WIN10" / "driver.sys", std::ios::binary) << "win10!"; }
+        opts.file_filters.clear();
+        auto res = MsiExtractor::extract_file(utf8_from_fs_path(media / "m.msi"), utf8_from_fs_path(media / "out"), opts);
+        std::string diff;
+        bool same = compare_maps({{"SourceDir/WIN7/driver.sys", 4}, {"SourceDir/WIN10/driver.sys", 6}},
+                                 collect_actual_files(media / "out"), diff);
+        check(res.success && same, "Issue #87: Loose files found at their source path", diff);
+        remove_tree_force(media);
+    }
+
+    // #5: consolidated listing across a folder tree
+    {
+        fs::path dvd = work_root / "dvd";
+        remove_tree_force(dvd);
+        fs::create_directories(dvd / "setup" / "one");
+        fs::create_directories(dvd / "setup" / "two");
+        fs::copy_file(gen / "source_layout.msi", dvd / "setup" / "one" / "a.msi");
+        fs::copy_file(fixtures / "MsiInput" / "msi_with_external_cab.msi", dvd / "setup" / "two" / "b.MSI");
+        { std::ofstream(dvd / "broken.msi", std::ios::binary) << "not an msi"; }
+        { std::ofstream(dvd / "setup.exe", std::ios::binary) << "ignored"; }
+
+        lessmsi::AggregatedFileList list;
+        std::string err;
+        bool ok = MsiInspector::list_files_in_tree(utf8_from_fs_path(dvd), list, err);
+        bool has_a = false, has_b = false;
+        for (const auto& e : list.files) {
+            has_a |= e.package == "setup/one/a.msi";
+            has_b |= e.package == "setup/two/b.MSI";
+        }
+        check(ok && list.packages_scanned == 2 && list.files.size() == 4 && has_a && has_b,
+              "Issue #5: One listing covers every MSI in a folder tree", err);
+        check(list.errors.size() == 1 && list.errors[0].find("broken.msi") == 0,
+              "Issue #5: Unreadable package reported without stopping the scan");
+        check(MsiInspector::format_aggregated_file_list(list, lessmsi::ListFormat::Csv).find("setup/one/a.msi,") != std::string::npos &&
+              MsiInspector::format_aggregated_file_list(list, lessmsi::ListFormat::Json).find("\"package\": \"setup/two/b.MSI\"") != std::string::npos &&
+              MsiInspector::format_aggregated_file_list(list, lessmsi::ListFormat::Text).find("4 file(s) in 2 package(s)") != std::string::npos,
+              "Issue #5: Consolidated listing formats as CSV, JSON and text");
+        ok = MsiInspector::list_files_in_tree(utf8_from_fs_path(dvd), list, err, false, false, {"*.sys"});
+        check(ok && list.files.size() == 2, "Issue #5: Consolidated listing honours filters");
+        check(!MsiInspector::list_files_in_tree(utf8_from_fs_path(dvd / "nope"), list, err),
+              "Issue #5: Missing folder is an error");
+        remove_tree_force(dvd);
+    }
+}
+
 } // namespace
 
 int main() try {
@@ -826,6 +966,7 @@ int main() try {
     test_v31_features(fixtures, work_root);
     test_v32_features(fixtures, work_root);
     test_v33_features(fixtures, work_root);
+    test_upstream_backlog_fixes(fixtures, work_root);
 
     remove_tree_force(work_root);
 

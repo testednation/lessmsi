@@ -76,6 +76,20 @@ struct TransformReport {
     std::string to_json() const;
 };
 
+// One file in a consolidated listing across every package in a folder tree (#5)
+struct AggregatedFileEntry {
+    std::string package; // Package path relative to the scanned root, '/' separated
+    MsiFileEntry file;
+};
+
+struct AggregatedFileList {
+    int packages_scanned = 0;
+    std::vector<AggregatedFileEntry> files;
+    std::vector<std::string> errors; // Packages that could not be read
+};
+
+enum class ListFormat { Text, Json, Csv };
+
 class MsiInspector {
 public:
     // Export MSI Registry table to a Windows Registry Editor Version 5.00 (.reg) string (#54)
@@ -95,7 +109,15 @@ public:
     static TransformReport inspect_transforms(const MsiDatabase& db);
 
     // Format file listing (lessmsi ls) as text or JSON
-    static std::string format_file_list(const std::vector<MsiFileEntry>& files, bool as_json);
+    static std::string format_file_list(const std::vector<MsiFileEntry>& files, bool as_json,
+                                        bool include_source_path = false);
+
+    // Collect the files of every .msi/.msm under root_dir (recursive) into one list (#5).
+    // Returns false only when root_dir itself cannot be scanned; unreadable packages go to errors.
+    static bool list_files_in_tree(const std::string& root_dir, AggregatedFileList& out, std::string& error,
+                                   bool msiexec_layout = false, bool source_layout = false,
+                                   const std::vector<std::string>& filters = {}, bool filters_are_regex = false);
+    static std::string format_aggregated_file_list(const AggregatedFileList& list, ListFormat format);
     // Format summary info as JSON
     static std::string format_summary_json(const SummaryInfo& info, const std::string& version);
     // Format VerifyResult as text or JSON

@@ -11,6 +11,10 @@
 #include <windows.h>
 #else
 #include <sys/stat.h>
+#ifdef LESSMSI_HAVE_ICONV
+#include <utility>
+#include <iconv.h>
+#endif
 #include <utime.h>
 #endif
 
@@ -180,6 +184,44 @@ static bool is_valid_utf8(const uint8_t* data, size_t len) {
     return true;
 }
 
+#if !defined(_WIN32) && defined(LESSMSI_HAVE_ICONV)
+// Decode legacy Windows codepages other than 1252 on POSIX, matching MultiByteToWideChar on Windows.
+// Returns false (caller falls back to CP1252) for unknown codepages or undecodable bytes.
+static bool iconv_codepage_to_utf8(const uint8_t* data, size_t len, uint16_t codepage, std::string& out) {
+    std::vector<std::string> names;
+    switch (codepage) {
+        case 874:  names = {"CP874", "WINDOWS-874", "TIS-620"}; break;
+        case 932:  names = {"CP932", "SHIFT_JIS"}; break;
+        case 936:  names = {"CP936", "GBK"}; break;
+        case 949:  names = {"CP949", "UHC", "EUC-KR"}; break;
+        case 950:  names = {"CP950", "BIG5"}; break;
+        case 1250: case 1251: case 1253: case 1254:
+        case 1255: case 1256: case 1257: case 1258:
+            names = {"CP" + std::to_string(codepage)}; break;
+        default: return false;
+    }
+    iconv_t cd = reinterpret_cast<iconv_t>(-1);
+    for (const auto& n : names) {
+        cd = iconv_open("UTF-8", n.c_str());
+        if (cd != reinterpret_cast<iconv_t>(-1)) break;
+    }
+    if (cd == reinterpret_cast<iconv_t>(-1)) return false;
+
+    std::string input(reinterpret_cast<const char*>(data), len);
+    std::string result(len * 4 + 16, '\0');
+    char* in_ptr = &input[0];
+    size_t in_left = input.size();
+    char* out_ptr = &result[0];
+    size_t out_left = result.size();
+    size_t rc = iconv(cd, &in_ptr, &in_left, &out_ptr, &out_left);
+    iconv_close(cd);
+    if (rc == static_cast<size_t>(-1) || in_left != 0) return false;
+    result.resize(result.size() - out_left);
+    out = std::move(result);
+    return true;
+}
+#endif
+
 std::string codepage_to_utf8(const uint8_t* data, size_t len, uint16_t codepage) {
     if (len == 0) return {};
     if (codepage == 65001) {
@@ -209,6 +251,13 @@ std::string codepage_to_utf8(const uint8_t* data, size_t len, uint16_t codepage)
         std::wstring ws(static_cast<size_t>(wlen), L'\0');
         MultiByteToWideChar(cp, 0, reinterpret_cast<const char*>(data), static_cast<int>(len), ws.data(), wlen);
         return wstring_to_utf8(ws);
+    }
+#endif
+
+#if !defined(_WIN32) && defined(LESSMSI_HAVE_ICONV)
+    {
+        std::string converted;
+        if (iconv_codepage_to_utf8(data, len, codepage, converted)) return converted;
     }
 #endif
 

@@ -58,6 +58,9 @@ lessmsi install package.msi --portable-install ./sandbox
 lessmsi uninstall package.msi
 lessmsi browse package.msi                    # Open as virtual folder in Windows Explorer
 lessmsi ls --json package.msi                 # List files as JSON
+lessmsi ls --source-path package.msi          # Show the MSI source path beside the target path
+lessmsi x --layout=source package.msi out/    # Extract using the source layout
+lessmsi ls-all --csv ./setup '*.dll'          # Find files across every MSI in a folder tree
 lessmsi reg package.msi > keys.reg            # Export Registry table to .reg
 lessmsi test --json package.msi               # In-memory CAB + SHA-256 + MsiFileHash check
 lessmsi audit --extract-scripts scripts/ package.msi

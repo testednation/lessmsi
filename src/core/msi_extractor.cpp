@@ -123,6 +123,22 @@ bool is_invalid_filename_char(unsigned char c) {
     }
 }
 
+// Temporary folders used by WinRAR, 7-Zip and Explorer when a file is opened from inside an archive (#142).
+bool is_archive_temp_dir(const std::string& dir) {
+    std::string norm = to_lower_ascii(normalize_slashes(dir)) + "/";
+    size_t pos = 0;
+    while (pos < norm.size()) {
+        size_t end = norm.find('/', pos);
+        std::string seg = norm.substr(pos, end - pos);
+        if (seg.rfind("rar$", 0) == 0) return true;
+        if (seg.size() == 11 && seg.rfind("7zo", 0) == 0 &&
+            std::all_of(seg.begin() + 3, seg.end(), [](unsigned char c) { return std::isxdigit(c) != 0; })) return true;
+        if (seg.rfind("temp", 0) == 0 && seg.find('_') != std::string::npos && ends_with_ci(seg, ".zip")) return true;
+        pos = end + 1;
+    }
+    return false;
+}
+
 } // namespace
 
 void MsiExtractor::split_msi_filename(const std::string& raw, std::string& short_out, std::string& long_out) {
@@ -216,6 +232,13 @@ bool MsiExtractor::load_directories(const MsiDatabase& db,
                 d.target_name = lg;
                 d.source_name = lg;
             }
+            // DefaultDir is target[:source], each side optionally short|long (#87).
+            // Split on ':' first so forms like "target:SRC~1|SourceLong" resolve correctly.
+            size_t colon = d.default_dir.find(':');
+            std::string src_sh, src_lg;
+            split_msi_filename(colon == std::string::npos ? d.default_dir : d.default_dir.substr(colon + 1),
+                               src_sh, src_lg);
+            d.source_name = src_lg.empty() ? d.target_name : src_lg;
             // Also handle targetShort:sourceShort|sourceLong edge case where '|' was after ':'
             if (d.target_name.empty()) d.target_name = d.short_name;
         }
@@ -323,10 +346,43 @@ bool MsiExtractor::resolve_directory_path(const std::vector<MsiDirectoryEntry>& 
     return true;
 }
 
+bool MsiExtractor::resolve_source_directory_path(const std::vector<MsiDirectoryEntry>& dirs,
+                                                 int dir_index,
+                                                 std::string& rel_path_out,
+                                                 std::string& error) {
+    rel_path_out.clear();
+    if (dir_index < 0 || static_cast<size_t>(dir_index) >= dirs.size()) return true;
+
+    std::vector<std::string> segments;
+    std::vector<bool> visited(dirs.size(), false);
+    int cur = dir_index;
+    while (cur >= 0 && static_cast<size_t>(cur) < dirs.size()) {
+        const auto& d = dirs[static_cast<size_t>(cur)];
+        if (visited[static_cast<size_t>(cur)]) {
+            error = "Directory '" + escape_control_chars(d.id) +
+                    "' is its own ancestor (cycle detected in Directory table).";
+            return false;
+        }
+        visited[static_cast<size_t>(cur)] = true;
+        const std::string& seg = d.source_name.empty() ? d.target_name : d.source_name;
+        if (!seg.empty() && seg != ".") {
+            if (!validate_path_component(seg, error)) return false;
+            segments.push_back(seg);
+        }
+        cur = d.parent_index;
+    }
+    for (auto it = segments.rbegin(); it != segments.rend(); ++it) {
+        if (!rel_path_out.empty()) rel_path_out.push_back('/');
+        rel_path_out += *it;
+    }
+    return true;
+}
+
 bool MsiExtractor::load_files(const MsiDatabase& db,
                               std::vector<MsiFileEntry>& files_out,
                               std::string& error,
-                              bool msiexec_layout) {
+                              bool msiexec_layout,
+                              bool source_layout) {
     files_out.clear();
     if (!db.table_exists("File")) {
         return true;
@@ -393,6 +449,16 @@ bool MsiExtractor::load_files(const MsiDatabase& db,
                 if (!resolve_directory_path(dirs, dit->second, fe.relative_dir, error, msiexec_layout)) {
                     return false;
                 }
+                std::string src_err;
+                if (!resolve_source_directory_path(dirs, dit->second, fe.source_dir, src_err)) {
+                    if (source_layout) {
+                        error = src_err;
+                        return false;
+                    }
+                    // An unusable source name must not break the default target layout.
+                    fe.source_dir.clear();
+                }
+                if (source_layout) fe.relative_dir = fe.source_dir;
             }
         }
         files_out.push_back(std::move(fe));
@@ -488,7 +554,7 @@ ExtractionResult MsiExtractor::extract(const MsiDatabase& db,
 
     // 1. Load file table and validate directory graph (catches cycles #321/#330 immediately!)
     std::vector<MsiFileEntry> all_files;
-    if (!load_files(db, all_files, err, options.msiexec_layout)) {
+    if (!load_files(db, all_files, err, options.msiexec_layout, options.source_layout)) {
         result.fatal_error = err;
         report_progress(ExtractionActivity::Complete, "", 0, 0);
         return result;
@@ -585,6 +651,10 @@ ExtractionResult MsiExtractor::extract(const MsiDatabase& db,
                         if (!file_exists_long(ext_cab)) {
                             std::string msg = "External cabinet file '" + cab_name +
                                               "' was not found in '" + msi_dir + "'.";
+                            if (is_archive_temp_dir(msi_dir)) {
+                                msg += " The MSI appears to have been opened from inside an archive."
+                                       " Extract the whole archive to a folder first so the .cab file sits beside the .msi.";
+                            }
                             if (options.ignore_missing_cabs) {
                                 result.warnings.push_back(msg + " (ignored via --ignore-missing-cabs)");
                                 continue;
@@ -886,6 +956,18 @@ ExtractionResult MsiExtractor::extract(const MsiDatabase& db,
         for (const auto& f : selected_files) {
             if (extracted_file_keys.count(f.file_key)) continue;
             std::vector<std::string> candidates;
+            // Loose files live at the source path on the installation media (#87).
+            if (!f.source_dir.empty() && (options.source_layout || f.source_dir != f.relative_dir)) {
+                std::string stripped = f.source_dir;
+                if (stripped.rfind("SourceDir/", 0) == 0) stripped = stripped.substr(10);
+                if (stripped != "SourceDir") {
+                    candidates.push_back(join_path_utf8(join_path_utf8(msi_dir, stripped), f.long_name));
+                    if (f.short_name != f.long_name && !f.short_name.empty() &&
+                        validate_path_component(f.short_name, err)) {
+                        candidates.push_back(join_path_utf8(join_path_utf8(msi_dir, stripped), f.short_name));
+                    }
+                }
+            }
             if (!f.relative_dir.empty()) {
                 candidates.push_back(join_path_utf8(join_path_utf8(msi_dir, f.relative_dir), f.long_name));
                 std::string stripped = f.relative_dir;

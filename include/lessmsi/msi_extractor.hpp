@@ -43,6 +43,7 @@ struct MsiFileEntry {
     std::string version;
     int32_t attributes = 0;     // File.Attributes (0x4000 = uncompressed, 0x2000 = compressed)
     int32_t sequence = 0;       // File.Sequence
+    std::string source_dir;     // Resolved source directory path from DefaultDir's source part (#87)
 };
 
 struct ExtractionProgressInfo {
@@ -69,6 +70,8 @@ struct ExtractionOptions {
     bool ignore_missing_cabs = false;
     // Expand standard Windows Installer directory properties like msiexec /a (#290)
     bool msiexec_layout = false;
+    // Lay out files by the MSI source path instead of the target path (#87); overrides msiexec_layout
+    bool source_layout = false;
     // Recursively extract embedded .msi / .cab payloads found inside extracted files
     bool recursive = false;
     // Number of threads for parallel CAB folder decompression (0 = auto, 1 = single-threaded)
@@ -130,7 +133,14 @@ public:
     static bool load_files(const MsiDatabase& db,
                            std::vector<MsiFileEntry>& files_out,
                            std::string& error,
-                           bool msiexec_layout = false);
+                           bool msiexec_layout = false,
+                           bool source_layout = false);
+
+    // Resolve the source-side relative path for a directory index (#87).
+    static bool resolve_source_directory_path(const std::vector<MsiDirectoryEntry>& dirs,
+                                              int dir_index,
+                                              std::string& rel_path_out,
+                                              std::string& error);
 
     // Check if an MSI file matches a filter (supports bare name, full relative path #130, glob *, ?, and regex #186).
     static bool matches_filter(const MsiFileEntry& file, const std::string& pattern, bool use_regex);

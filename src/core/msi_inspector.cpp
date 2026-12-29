@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <iomanip>
 #include <map>
 #include <set>
@@ -728,7 +729,117 @@ std::string TransformReport::to_json() const {
 // 6. Formatters for ls, summary, and verify
 // ============================================================================
 
-std::string MsiInspector::format_file_list(const std::vector<MsiFileEntry>& files, bool as_json) {
+static std::string csv_field(const std::string& v) {
+    if (v.find_first_of(",\"\r\n") == std::string::npos) return v;
+    std::string out = "\"";
+    for (char c : v) {
+        if (c == '"') out.push_back('"');
+        out.push_back(c);
+    }
+    out.push_back('"');
+    return out;
+}
+
+bool MsiInspector::list_files_in_tree(const std::string& root_dir, AggregatedFileList& out, std::string& error,
+                                      bool msiexec_layout, bool source_layout,
+                                      const std::vector<std::string>& filters, bool filters_are_regex) {
+    namespace fs = std::filesystem;
+    out = AggregatedFileList{};
+    std::error_code ec;
+    fs::path root = fs_path_from_utf8(root_dir);
+    if (!fs::is_directory(root, ec)) {
+        error = "Folder not found: '" + root_dir + "'";
+        return false;
+    }
+
+    std::vector<std::pair<std::string, fs::path>> packages;
+    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+    if (ec) {
+        error = "Cannot scan folder '" + root_dir + "': " + ec.message();
+        return false;
+    }
+    for (; it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        std::error_code fec;
+        if (it->is_regular_file(fec)) {
+            std::string rel = utf8_from_fs_path(it->path().lexically_relative(root));
+            std::replace(rel.begin(), rel.end(), '\\', '/');
+            if (ends_with_ci(rel, ".msi") || ends_with_ci(rel, ".msm")) packages.emplace_back(rel, it->path());
+        }
+    }
+    if (ec) out.errors.push_back("Folder scan stopped early: " + ec.message());
+    std::sort(packages.begin(), packages.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    for (const auto& pkg : packages) {
+        MsiDatabase db;
+        std::vector<MsiFileEntry> files;
+        std::string perr;
+        if (!db.open(utf8_from_fs_path(pkg.second), perr) ||
+            !MsiExtractor::load_files(db, files, perr, msiexec_layout, source_layout)) {
+            out.errors.push_back(pkg.first + ": " + perr);
+            continue;
+        }
+        ++out.packages_scanned;
+        for (auto& f : files) {
+            if (!filters.empty() && std::none_of(filters.begin(), filters.end(), [&](const std::string& p) {
+                    return MsiExtractor::matches_filter(f, p, filters_are_regex);
+                })) continue;
+            out.files.push_back({pkg.first, std::move(f)});
+        }
+    }
+    return true;
+}
+
+std::string MsiInspector::format_aggregated_file_list(const AggregatedFileList& list, ListFormat format) {
+    auto join = [](const std::string& d, const std::string& n) { return d.empty() ? n : d + "/" + n; };
+    std::ostringstream o;
+    if (format == ListFormat::Json) {
+        o << "[\n";
+        for (size_t i = 0; i < list.files.size(); ++i) {
+            const auto& e = list.files[i];
+            const auto& f = e.file;
+            if (i > 0) o << ",\n";
+            o << "  {\"package\": " << json_quote(e.package)
+              << ", \"path\": " << json_quote(join(f.relative_dir, f.long_name))
+              << ", \"source_path\": " << json_quote(join(f.source_dir, f.long_name))
+              << ", \"name\": " << json_quote(f.long_name)
+              << ", \"directory\": " << json_quote(f.relative_dir)
+              << ", \"size\": " << f.file_size
+              << ", \"version\": " << json_quote(f.version)
+              << ", \"file_key\": " << json_quote(f.file_key)
+              << ", \"component\": " << json_quote(f.component) << "}";
+        }
+        o << "\n]\n";
+        return o.str();
+    }
+    if (format == ListFormat::Csv) {
+        o << "Package,Path,SourcePath,Name,Size,Version,FileKey\n";
+        for (const auto& e : list.files) {
+            const auto& f = e.file;
+            o << csv_field(e.package) << ',' << csv_field(join(f.relative_dir, f.long_name)) << ','
+              << csv_field(join(f.source_dir, f.long_name)) << ',' << csv_field(f.long_name) << ','
+              << f.file_size << ',' << csv_field(f.version) << ',' << csv_field(f.file_key) << '\n';
+        }
+        return o.str();
+    }
+    size_t width = 7;
+    for (const auto& e : list.files) width = std::max(width, e.package.size());
+    const int w = static_cast<int>(width + 2);
+    o << std::left << std::setw(w) << "Package" << std::setw(12) << "Size" << "Path\n"
+      << std::string(width + 60, '-') << "\n";
+    uint64_t total = 0;
+    for (const auto& e : list.files) {
+        o << std::left << std::setw(w) << e.package << std::right << std::setw(10) << e.file.file_size << "  "
+          << join(e.file.relative_dir, e.file.long_name) << "\n";
+        if (e.file.file_size > 0) total += static_cast<uint64_t>(e.file.file_size);
+    }
+    o << std::string(width + 60, '-') << "\n"
+      << list.files.size() << " file(s) in " << list.packages_scanned << " package(s), " << total << " bytes total.\n";
+    return o.str();
+}
+
+std::string MsiInspector::format_file_list(const std::vector<MsiFileEntry>& files, bool as_json,
+                                           bool include_source_path) {
     std::ostringstream o;
     if (as_json) {
         o << "[\n";
@@ -742,19 +853,29 @@ std::string MsiInspector::format_file_list(const std::vector<MsiFileEntry>& file
               << ", \"size\": " << f.file_size
               << ", \"version\": " << json_quote(f.version)
               << ", \"file_key\": " << json_quote(f.file_key)
-              << ", \"component\": " << json_quote(f.component) << "}";
+              << ", \"component\": " << json_quote(f.component);
+            if (include_source_path) {
+                o << ", \"source_path\": "
+                  << json_quote(f.source_dir.empty() ? f.long_name : (f.source_dir + "/" + f.long_name));
+            }
+            o << "}";
         }
         o << "\n]\n";
         return o.str();
     }
-    o << std::left << std::setw(12) << "Size" << std::setw(18) << "Version" << "Path\n"
+    o << std::left << std::setw(12) << "Size" << std::setw(18) << "Version"
+      << (include_source_path ? "Path  |  Source Path\n" : "Path\n")
       << std::string(70, '-') << "\n";
     uint64_t total_bytes = 0;
     for (const auto& f : files) {
         std::string path = f.relative_dir.empty() ? f.long_name : (f.relative_dir + "/" + f.long_name);
         o << std::right << std::setw(10) << f.file_size << "  "
           << std::left << std::setw(18) << (f.version.empty() ? "-" : f.version)
-          << path << "\n";
+          << path;
+        if (include_source_path) {
+            o << "  |  " << (f.source_dir.empty() ? f.long_name : (f.source_dir + "/" + f.long_name));
+        }
+        o << "\n";
         if (f.file_size > 0) total_bytes += static_cast<uint64_t>(f.file_size);
     }
     o << std::string(70, '-') << "\n"
