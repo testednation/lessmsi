@@ -7,7 +7,7 @@
 #endif
 #define AppName        "LessMSI"
 #define AppPublisher   "LessMSI Project"
-#define AppUrl         "https://github.com/testednation/lessmsi"
+#define AppUrl         "https://github.com/testednation/lessmsiextended"
 #define GuiExe         "lessmsi-gui.exe"
 #define CliExe         "lessmsi.exe"
 #define ExecExe        "lessmsi-exec.exe"

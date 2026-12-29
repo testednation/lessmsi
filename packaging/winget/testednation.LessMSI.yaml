@@ -3,12 +3,12 @@ PackageIdentifier: testednation.LessMSI
 PackageVersion: 3.4.0
 PackageLocale: en-US
 Publisher: LessMSI Project
-PublisherUrl: https://github.com/testednation/lessmsi
-PublisherSupportUrl: https://github.com/testednation/lessmsi/issues
+PublisherUrl: https://github.com/testednation/lessmsiextended
+PublisherSupportUrl: https://github.com/testednation/lessmsiextended/issues
 PackageName: LessMSI
-PackageUrl: https://github.com/testednation/lessmsi
+PackageUrl: https://github.com/testednation/lessmsiextended
 License: MIT
-LicenseUrl: https://github.com/testednation/lessmsi/blob/master/LICENSE
+LicenseUrl: https://github.com/testednation/lessmsiextended/blob/master/LICENSE
 ShortDescription: Native C/C++ utility to view, audit, diff, extract, and edit Windows Installer (.msi/.msm/.msp) packages
 Description: >-
   LessMSI (Native C/C++ Edition) is a zero-dependency cross-platform CLI, C ABI library, and native Win32 GUI
@@ -23,7 +23,7 @@ Tags:
 InstallerType: inno
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/testednation/lessmsi/releases/download/v3.4.0/lessmsi-3.4.0-setup.exe
+    InstallerUrl: https://github.com/testednation/lessmsiextended/releases/download/v3.4.0/lessmsi-3.4.0-setup.exe
     InstallerSha256: 463C9E91F64F3D8CD8151F967AF7A91895B18C71921A4A6EB8DA0F644FD6B631
 ManifestType: singleton
 ManifestVersion: 1.6.0

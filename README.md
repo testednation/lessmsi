@@ -31,7 +31,7 @@ A fast, zero-dependency **native C/C++** toolkit with a cross-platform CLI (`les
 
 ## Downloads
 
-Prebuilt binaries (Windows x64/x86 portable ZIPs + Inno Setup `lessmsi-3.4.0-setup.exe`, macOS Universal `.tar.gz`, Linux x86_64 `.tar.gz`, `lessmsi-exec.exe`, `lessmsi-service.exe`, `lessmsi-msi.dll`, `lessmsi-nse.dll`, C ABI shared libraries + headers, and `SHA256SUMS.txt`) are published on [GitHub Releases](https://github.com/testednation/lessmsi/releases/tag/v3.4.0).
+Prebuilt binaries (Windows x64/x86 portable ZIPs + Inno Setup `lessmsi-3.4.0-setup.exe`, macOS Universal `.tar.gz`, Linux x86_64 `.tar.gz`, `lessmsi-exec.exe`, `lessmsi-service.exe`, `lessmsi-msi.dll`, `lessmsi-nse.dll`, C ABI shared libraries + headers, and `SHA256SUMS.txt`) are published on [GitHub Releases](https://github.com/testednation/lessmsiextended/releases/tag/v3.4.0).
 
 ---
 
@@ -105,7 +105,7 @@ ctest --test-dir build-x64 -C Release --output-on-failure
 
 ## Issue Tracking
 
-This repository runs an automated GitHub Actions workflow (`.github/workflows/issue-tracker.yml`) that tracks open issues on both upstream (`activescott/lessmsi`) and this fork (`testednation/lessmsi`), cross-references them with [`docs/issues-status.json`](docs/issues-status.json), updates [`ISSUES.md`](ISSUES.md), and opens deduplicated tracking issues for newly discovered upstream bugs.
+This repository runs an automated GitHub Actions workflow (`.github/workflows/issue-tracker.yml`) that tracks open issues on both upstream (`activescott/lessmsi`) and this fork (`testednation/lessmsiextended`), cross-references them with [`docs/issues-status.json`](docs/issues-status.json), updates [`ISSUES.md`](ISSUES.md), and opens deduplicated tracking issues for newly discovered upstream bugs.
 
 ## License
 

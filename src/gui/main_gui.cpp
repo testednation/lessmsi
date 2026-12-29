@@ -1973,7 +1973,7 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     L"\u2022 Scott Willeke (Original Creator)\n"
                     L"\u2022 Upstream activescott/lessmsi Contributors\n"
                     L"\u2022 testednation Native C/C++ Edition Contributors\n\n"
-                    L"Project: https://github.com/testednation/lessmsi",
+                    L"Project: https://github.com/testednation/lessmsiextended",
                     L"About LessMSI", MB_OK | MB_ICONINFORMATION);
             } else if (id >= IDM_MRU_BASE && id < IDM_MRU_BASE + 8) {
                 size_t idx = static_cast<size_t>(id - IDM_MRU_BASE);

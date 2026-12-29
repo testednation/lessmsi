@@ -9,4 +9,4 @@
 #define LESSMSI_VERSION_FULL   "3.4.0.0"
 #define LESSMSI_PRODUCT_NAME   "LessMSI"
 #define LESSMSI_COPYRIGHT      "Copyright Scott Willeke 2004-2026; Native C/C++ Edition"
-#define LESSMSI_HOMEPAGE_URL   "https://github.com/testednation/lessmsi"
+#define LESSMSI_HOMEPAGE_URL   "https://github.com/testednation/lessmsiextended"
